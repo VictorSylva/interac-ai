@@ -583,6 +583,8 @@ async def reply_to_conversation(user_id: str, body: ConversationReply):
     """Send a manual reply as an agent"""
     from services.db_service import resolve_business_id, store_message, set_conversation_mode
     bid = await resolve_business_id(body.business_id)
+    if user_id.startswith(f"{bid}:"):
+        user_id = user_id[len(bid) + 1:]
     
     from database.models.chat import Conversation
     from database.session import AsyncSessionLocal
@@ -628,6 +630,8 @@ async def resolve_conversation(user_id: str, body: dict):
     """Resolve conversation and return to AI mode"""
     from services.db_service import resolve_business_id, set_conversation_mode
     bid = await resolve_business_id(body.get("business_id", "default"))
+    if user_id.startswith(f"{bid}:"):
+        user_id = user_id[len(bid) + 1:]
     
     success = await set_conversation_mode(bid, user_id, mode="ai", status="closed")
     return {"status": "success" if success else "failed"}
@@ -1799,7 +1803,7 @@ async def web_chat(body: WebMessage):
         async with AsyncSessionLocal() as session:
             convo_id = f"{real_business_id}:{body.user_id}"
             convo = await session.get(Conversation, convo_id)
-            if convo and convo.mode == "human":
+            if convo and (convo.mode or "").lower() == "human":
                 logger.info(f"[WebChat] Conversation {convo_id} is in HUMAN mode. Storing message and skipping AI.")
                 await store_message(real_business_id, body.user_id, body.message, "customer", platform="web")
                 return {"reply": None, "status": "human_mode"}

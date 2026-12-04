@@ -476,7 +476,7 @@ export default function MetaChannelsSetup() {
                 <span>
                   {testResult.status === 'success' 
                     ? `Connected: ${testResult.page_name || 'Facebook Page'} (ID: ${testResult.page_id})` 
-                    : (testResult.message || 'Connection failed')}
+                    : (testResult.message || testResult.detail || 'Connection failed')}
                 </span>
               </div>
             )}

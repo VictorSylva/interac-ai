@@ -158,6 +158,8 @@ async def store_message(
     customer_name: str = None
 ):
     business_id = await resolve_business_id(business_id)
+    if user_id.startswith(f"{business_id}:"):
+        user_id = user_id[len(business_id) + 1:]
     async with AsyncSessionLocal() as session:
         try:
             # Composite ID to prevent collisions across different businesses for same web_user
@@ -1555,6 +1557,20 @@ async def get_business_id_by_instagram_id(ig_id: str) -> str:
             logger.error(f"Error finding business by ig_id: {e}")
             return None
 
+
+async def verify_meta_webhook_token(token: str) -> bool:
+    """Checks whether a Meta webhook verify_token matches any business config in DB."""
+    if not token:
+        return False
+    async with AsyncSessionLocal() as session:
+        try:
+            stmt = select(BusinessMetaConfig.id).where(BusinessMetaConfig.verify_token == token).limit(1)
+            result = await session.execute(stmt)
+            return result.scalar_one_or_none() is not None
+        except Exception as e:
+            logger.error(f"Error verifying Meta webhook token in DB: {e}")
+            return False
+
 async def log_prompt_execution(business_id: str, user_id: str, prompt, response, meta):
     # Fire and forget logging (could be Redis or simple print for MVP refactor)
     # We won't block generic logging for this task
@@ -1566,6 +1582,9 @@ async def set_conversation_mode(business_id: str, user_id: str, mode: str, agent
     user_id can be a phone number or web user ID.
     """
     from database.models.chat import Conversation
+    business_id = await resolve_business_id(business_id)
+    if user_id.startswith(f"{business_id}:"):
+        user_id = user_id[len(business_id) + 1:]
     async with AsyncSessionLocal() as session:
         try:
             # We use the same resolution logic as get_chat_history
