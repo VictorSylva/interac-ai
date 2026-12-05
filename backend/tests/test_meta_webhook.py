@@ -191,6 +191,87 @@ class TestMetaWebhookAndConfig(unittest.TestCase):
         self.assertEqual(body["page_name"], "Demo Page")
         self.assertEqual(body["instagram_account_id"], "178414053092")
 
+    def test_test_connection_falls_back_when_pages_read_engagement_missing(self):
+        class FakeResp:
+            def __init__(self, status_code, payload, text=""):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = text
+
+            def json(self):
+                return self._payload
+
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, timeout=10.0):
+                if "instagram_business_account" in url:
+                    return FakeResp(400, {}, '{"error":{"code":100,"message":"requires pages_read_engagement"}}')
+                if "fields=id,name" in url:
+                    return FakeResp(400, {}, '{"error":{"code":100,"message":"requires pages_read_engagement"}}')
+                return FakeResp(200, {"id": "1029384756"})
+
+        with (
+            patch.object(meta_routes, "resolve_business_id", new=AsyncMock(return_value="biz-uuid-1")),
+            patch.object(meta_routes, "get_meta_config", new=AsyncMock(return_value=None)),
+            patch.object(meta_routes, "update_meta_config", new=AsyncMock(return_value=True)),
+            patch.object(meta_routes.httpx, "AsyncClient", return_value=FakeAsyncClient()),
+        ):
+            res = self.client.post(
+                "/api/integrations/meta/test-connection",
+                json={
+                    "business_id": "owner@example.com",
+                    "page_id": "1029384756",
+                    "page_access_token": "EAA_MESSENGER_ONLY_TOKEN",
+                    "instagram_business_id": "178414053092",
+                },
+            )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["status"], "success")
+        self.assertEqual(body["page_id"], "1029384756")
+        self.assertEqual(body["instagram_account_id"], "178414053092")
+        self.assertIn("pages_read_engagement", body["message"])
+
+    def test_test_connection_rejects_mismatched_user_token(self):
+        class FakeResp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"id": "9999999999", "name": "Personal User"}
+
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, timeout=10.0):
+                return FakeResp()
+
+        with (
+            patch.object(meta_routes, "resolve_business_id", new=AsyncMock(return_value="biz-uuid-1")),
+            patch.object(meta_routes, "get_meta_config", new=AsyncMock(return_value=None)),
+            patch.object(meta_routes, "update_meta_config", new=AsyncMock(return_value=True)),
+            patch.object(meta_routes.httpx, "AsyncClient", return_value=FakeAsyncClient()),
+        ):
+            res = self.client.post(
+                "/api/integrations/meta/test-connection",
+                json={
+                    "business_id": "owner@example.com",
+                    "page_id": "1029384756",
+                    "page_access_token": "EAA_USER_TOKEN",
+                },
+            )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("does not match Facebook Page ID 1029384756", res.json()["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -222,44 +222,82 @@ async def test_meta_connection(
     body_token = body.page_access_token if body and body.page_access_token and body.page_access_token != MASKED_SECRET else None
     page_token = body_token or (config.get("facebook_page_access_token") if config else None)
     page_id = (body.page_id if body and body.page_id else None) or (config.get("facebook_page_id") if config else None)
+    configured_ig_id = (body.instagram_business_id if body and body.instagram_business_id else None) or (
+        config.get("instagram_account_id") if config else None
+    )
 
     if not page_token:
         raise HTTPException(status_code=400, detail="Meta configuration or Page Access Token is missing.")
 
-    url = f"https://graph.facebook.com/v19.0/me?fields=id,name,instagram_business_account&access_token={page_token}"
+    candidate_urls = [
+        ("full", f"https://graph.facebook.com/v19.0/me?fields=id,name,instagram_business_account&access_token={page_token}"),
+        ("basic", f"https://graph.facebook.com/v19.0/me?fields=id,name&access_token={page_token}"),
+        ("minimal", f"https://graph.facebook.com/v19.0/me?fields=id&access_token={page_token}"),
+    ]
 
     try:
         async with httpx.AsyncClient() as client:
-            res = await client.get(url, timeout=10.0)
-            if res.status_code == 200:
+            last_err_text = ""
+            res = None
+            matched_level = None
+
+            for level, url in candidate_urls:
+                res = await client.get(url, timeout=10.0)
+                if res.status_code == 200:
+                    matched_level = level
+                    break
+                last_err_text = res.text
+
+            if res is not None and res.status_code == 200:
                 data = res.json()
                 detected_page_id = data.get("id")
                 detected_page_name = data.get("name")
-                ig_info = data.get("instagram_business_account", {})
-                detected_ig_id = ig_info.get("id")
+                ig_info = data.get("instagram_business_account") or {}
+                detected_ig_id = ig_info.get("id") or configured_ig_id
+
+                if page_id and detected_page_id and str(detected_page_id) != str(page_id):
+                    mismatch_msg = (
+                        f"Token belongs to Meta ID {detected_page_id}, which does not match Facebook Page ID {page_id}. "
+                        "Make sure you are using a Page Access Token for this Page (not a User Access Token)."
+                    )
+                    await update_meta_config(bid, {"connection_error": mismatch_msg})
+                    raise HTTPException(status_code=400, detail=mismatch_msg)
 
                 update_payload = {
                     "webhook_verified": True,
                     "facebook_page_id": detected_page_id or page_id,
                     "facebook_page_name": detected_page_name,
-                    "connection_error": None
+                    "connection_error": None,
                 }
                 if detected_ig_id:
                     update_payload["instagram_account_id"] = detected_ig_id
 
                 await update_meta_config(bid, update_payload)
 
+                msg = "Connection verified with Meta Graph API!"
+                if matched_level != "full":
+                    msg = (
+                        "Page token verified! Note: Grant 'pages_read_engagement' (and 'instagram_basic' for IG) "
+                        "to auto-read Page name and linked Instagram Business ID."
+                    )
+
                 return {
                     "status": "success",
-                    "page_id": detected_page_id,
+                    "page_id": detected_page_id or page_id,
                     "page_name": detected_page_name,
                     "instagram_account_id": detected_ig_id,
-                    "message": "Connection verified with Meta Graph API!"
+                    "message": msg,
                 }
             else:
-                err_text = res.text
-                await update_meta_config(bid, {"connection_error": err_text})
-                raise HTTPException(status_code=400, detail=f"Meta verification failed: {err_text}")
+                await update_meta_config(bid, {"connection_error": last_err_text})
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Meta verification failed: {last_err_text}. "
+                        "Ensure you generated a Page Access Token with 'pages_messaging', 'pages_read_engagement', "
+                        "and 'pages_manage_metadata' permissions."
+                    ),
+                )
     except HTTPException as he:
         raise he
     except Exception as e:
